@@ -104,6 +104,36 @@ from the file's last tcId. Appending a group identical (ignoring tcIds) to an
 existing one is an error, so re-running a generator won't silently duplicate
 its group. Use `--into-group` or `replace` to modify an existing group.
 
+#### RSA signature corpora
+
+For RSA signature vectors (the `RsassaPkcs1Verify`, `RsassaPkcs1Generate`,
+`RsassaPssVerify`, and `RsassaPssWithParametersVerify` group types) the file's
+declared scheme and the group's cryptographic parameters together determine
+what each sample means. A group imported into the wrong corpus would carry
+attack samples that assert something other than they appear to, so `add` and
+`replace` check the new group against the corpus it will join:
+
+* If every existing group shares a value for one of `type`, `keySize`, `sha`,
+  `mgf`, `mgfSha`, or `sLen`, the new group must use that value too.
+* If every existing group lacks one of those fields (e.g. the PSS-only
+  parameters in a PKCS #1 file), the new group must lack it too.
+* Fields the corpus already varies (e.g. `sha` in the `rsa_pss_misc` files) are
+  left unconstrained.
+
+A conflict is rejected before anything is written, so the original file is
+preserved intact. `replace` applies the same check against the groups that
+remain, excluding the group being replaced.
+
+The check concerns only scheme and parameters. Signature bytes (`msg`, `sig`,
+`result`, `flags`) are never inspected: a structurally valid vector whose
+signature is malformed or unacceptable is legitimate negative evidence and
+imports normally. Corpus structural validity and signature acceptability are
+different properties.
+
+Worked example: [`vectorgen/testdata/add_rsa_signature/`](../vectorgen/testdata/add_rsa_signature/README.md)
+covers both a compatible import (including a deliberately malformed signature)
+and rejections for conflicting parameters.
+
 ### New Tests in an Existing Group
 
 Use case: you've generated new test cases that fit an existing test group
@@ -214,6 +244,9 @@ Every mutating operation (`add`, `update`, `replace`) validates the merged
 result against the schema before writing. On failure, the candidate output
 is written to `<vectorfile>.rej` and the original is left untouched, so
 you can inspect what went wrong without losing the original file.
+
+Scheme/parameter conflicts for RSA signature groups are detected before the
+merge, so they reject the operation outright and leave no `.rej` candidate.
 
 ## Schema Best Practices
 

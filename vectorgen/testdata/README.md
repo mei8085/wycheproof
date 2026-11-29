@@ -10,6 +10,7 @@ the tests replay actual contribution history.
 | [`add_pr255/`](add_pr255/) | A Whole New File | [PR #255] (commit [`1812c93`]) |
 | [`add_pr254c2/`](add_pr254c2/) | A New Group in an Existing File | [PR #254] commit 2 ([`44dcf46`]) |
 | [`add_intogroup/`](add_intogroup/) | New Tests in an Existing Group | synthetic test appended to [PR #254]'s state |
+| [`add_rsa_signature/`](add_rsa_signature/) | RSA signature corpora (compatibility boundary) | synthetic, bytes from `rsa_signature_2048_sha256_test.json` |
 | [`update_pr254c1/`](update_pr254c1/) | Add or Rewrite a Field | [PR #254] commit 1 ([`f0b4b70`]) |
 | [`update_rewrite/`](update_rewrite/) | Add or Rewrite a Field (`--overwrite`) | synthetic |
 | [`replace_reenc/`](replace_reenc/) | Replace a Whole Group | synthetic, modeled on real removals ([`2abbf88`]) |

@@ -97,6 +97,16 @@ func replaceGroup(root RawObject, filter SourceFilter, groupTemplate jsontext.Va
 	if _, exists := newGroup.Get("tests"); exists {
 		return nil, errors.New("groupTemplate must not contain a tests field; pass tests separately")
 	}
+
+	// The replacement must describe the same signature scheme as the groups it
+	// will coexist with. The group being replaced is excluded: it is the one
+	// whose parameters may legitimately change.
+	others := make([]jsontext.Value, 0, len(groups)-1)
+	others = append(others, groups[:idx]...)
+	others = append(others, groups[idx+1:]...)
+	if err := checkRSASignatureGroupCompatibility(root, others, newGroup); err != nil {
+		return nil, err
+	}
 	// Insert tests with placeholder numbering; renumberAllTests will rewrite
 	// them in their final positions based on file order.
 	numbered, err := renumberTests(tests, 1)

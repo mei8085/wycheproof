@@ -170,6 +170,15 @@ func appendNewGroup(root RawObject, groupTemplate jsontext.Value, tests []jsonte
 	if err != nil {
 		return nil, err
 	}
+
+	// A new group may only join a corpus whose declared signature scheme and
+	// parameters it shares; otherwise its attack samples would mean something
+	// other than they appear to. This is checked before any mutation, so a
+	// rejected import leaves the original file untouched.
+	if err := checkRSASignatureGroupCompatibility(root, groups, group); err != nil {
+		return nil, err
+	}
+
 	for i, g := range groups {
 		existing, err := parseObject(g)
 		if err != nil {
