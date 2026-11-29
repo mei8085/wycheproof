@@ -24,6 +24,17 @@ After any change, run `go run ./tools/vectorgen fmt --check
 result is canonical and schema-valid. These checks are also
 [applied in CI][schema lint] for every pull request.
 
+Besides schema validation, lint enforces semantic invariants the schema cannot
+express. For `EddsaVerify` groups every public-key representation —
+`publicKey`, `publicKeyDer`, `publicKeyPem`, and the optional
+`publicKeyJwk` — must describe the same key on the declared curve. A
+contradiction is rejected with the offending group's index (e.g.
+`testGroups[3]: publicKeyJwk.x encodes a different key than publicKey.pk`),
+so the broken material is directly locatable. The optional JWK may simply be
+absent; it is never inferred as a second key. The check is read-only: it never
+rewrites a vector, so negative signatures and their expected results are
+preserved as authored.
+
 ## Workflow
 
 `vectorgen` operations are driven by an **envelope**: a small JSON document

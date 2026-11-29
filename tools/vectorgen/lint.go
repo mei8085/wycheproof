@@ -23,7 +23,9 @@ func runLint(args []string) int {
 
 Validate Wycheproof JSON vector files against their declared schemas and
 against structural invariants (single test-group type per file, unique tcIds,
-accurate numberOfTests).
+accurate numberOfTests). EddsaVerify groups are additionally checked that all
+public-key representations (publicKey, publicKeyDer, publicKeyPem, and the
+optional publicKeyJwk) encode the same key on the declared curve.
 
 Flags:
 `)

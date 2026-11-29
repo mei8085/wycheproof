@@ -127,6 +127,12 @@ func lintBytesWith(compiler *jsonschema.Compiler, data []byte) error {
 	if err := schema.Validate(instance); err != nil {
 		return fmt.Errorf("doesn't validate with schema: %w", err)
 	}
+
+	// Semantic invariants the JSON schema cannot express: the multiple
+	// public-key representations of an EdDSA group must be one identity.
+	if err := lintEddsaIdentity(data); err != nil {
+		return err
+	}
 	return nil
 }
 
