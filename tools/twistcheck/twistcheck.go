@@ -25,17 +25,22 @@ var (
 	vectorFile = flag.String("vectors", "", "path to test vector file")
 )
 
+// defaultVectorFiles are the files checked by default. Their points carry the
+// XDH twist convention: a point on the twist is marked "Twist" and its result
+// is "acceptable".
+var defaultVectorFiles = []string{
+	"testvectors_v1/x25519_test.json",
+	"testvectors_v1/x448_test.json",
+	"testvectors_v1/x25519_pem_test.json",
+	"testvectors_v1/x448_pem_test.json",
+	"testvectors_v1/x25519_jwk_test.json",
+	"testvectors_v1/x448_jwk_test.json",
+}
+
 func main() {
 	flag.Parse()
 
-	files := []string{
-		"testvectors_v1/x25519_test.json",
-		"testvectors_v1/x448_test.json",
-		"testvectors_v1/x25519_pem_test.json",
-		"testvectors_v1/x448_pem_test.json",
-		"testvectors_v1/x25519_jwk_test.json",
-		"testvectors_v1/x448_jwk_test.json",
-	}
+	files := defaultVectorFiles
 	if *vectorFile != "" {
 		files = []string{*vectorFile}
 	}
@@ -65,26 +70,39 @@ func checkVectorFile(filename string) int {
 
 	errors := 0
 	for _, group := range vectors.TestGroups {
-		for _, test := range group.Tests {
+		var expectedLen int
+		switch group.Curve {
+		case "curve25519":
+			expectedLen = 32
+		case "curve448":
+			expectedLen = 56
+		default:
+			// The curve determines both the field and the encoding length, so
+			// a group we cannot classify is an error, not a skip.
+			log.Printf("❌ unknown curve %q", group.Curve)
+			errors++
+			continue
+		}
 
-			publicKeyBytes, err := extractPublicKey(test.Public)
-			if err != nil || slices.Contains(test.Flags, "InvalidPublic") {
-				// Skip test vectors with invalid public keys (different test concern)
+		for _, test := range group.Tests {
+			if slices.Contains(test.Flags, "InvalidPublic") {
+				// Invalid encodings are a separate test concern.
 				continue
 			}
 
-			var expectedLen int
-			switch group.Curve {
-			case "curve25519":
-				expectedLen = 32
-			case "curve448":
-				expectedLen = 56
-			default:
-				panic(fmt.Sprintf("unknown curve: %s", group.Curve))
+			publicKeyBytes, err := extractPublicKey(test.Public)
+			if err != nil {
+				// A malformed encoding is not evidence about the point's
+				// mathematical classification: report it as its own error
+				// rather than silently treating it as "not on twist".
+				log.Printf("❌ tcId %d: cannot decode public key: %v", test.TcId, err)
+				errors++
+				continue
 			}
 
 			if len(publicKeyBytes) != expectedLen {
-				// Skip test vectors with invalid key lengths (different test concern)
+				// Key length is a format concern, separate from the point
+				// classification; the vector's encoding tests cover it.
 				continue
 			}
 
@@ -204,14 +222,25 @@ func isPointOnTwist25519(publicKey []byte) (bool, error) {
 
 // isPointOnTwist448 checks if a point is on the twist of Curve448.
 // A point is on the twist if x³ + 156326x² + x is NOT a quadratic residue mod p.
+//
+// The public key is a 56-byte little-endian encoding. It is never modified:
+// callers may reuse or hash the input after the call.
 func isPointOnTwist448(publicKey []byte) (bool, error) {
+	if len(publicKey) != 56 {
+		return false, fmt.Errorf("invalid Curve448 public key length: %d", len(publicKey))
+	}
+
 	// Curve448 field: p = 2^448 - 2^224 - 1
 	p := new(big.Int).Lsh(big.NewInt(1), 448)
 	p.Sub(p, new(big.Int).Lsh(big.NewInt(1), 224))
 	p.Sub(p, big.NewInt(1))
 
-	slices.Reverse(publicKey) // Little endian -> Big endian
-	x := new(big.Int).SetBytes(publicKey)
+	// Reverse a copy: big.Int wants big-endian, but the input stays untouched.
+	be := make([]byte, len(publicKey))
+	for i := range publicKey {
+		be[len(publicKey)-1-i] = publicKey[i]
+	}
+	x := new(big.Int).SetBytes(be)
 	x.Mod(x, p)
 
 	x2 := new(big.Int).Mul(x, x)
