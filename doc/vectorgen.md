@@ -24,6 +24,61 @@ After any change, run `go run ./tools/vectorgen fmt --check
 result is canonical and schema-valid. These checks are also
 [applied in CI][schema lint] for every pull request.
 
+## Rechecking PBKDF2 Results
+
+`lint` verifies structure: fields present, types and formats correct,
+`tcId`s unique, schema satisfied. That says nothing about whether a vector's
+declared `dk` is the key its parameters actually produce, and a wrong `dk`
+turns a downstream implementation's test into the opposite security
+conclusion. Pass `--recheck-pbkdf` to re-derive every PBKDF2 vector and check
+the declaration against the real computation:
+
+```
+go run ./tools/vectorgen lint --recheck-pbkdf
+```
+
+Re-derivation covers the HMAC families the corpus uses
+(`PBKDF2-HMACSHA1`, `-SHA224`, `-SHA256`, `-SHA384`, `-SHA512`). The password
+and salt are used exactly as hex-encoded in the vector — no UTF-8
+interpretation, trimming, or repair — and `iterationCount` and `dkLen` are used
+as declared. The derived key is compared, never written back, so a recheck
+leaves files untouched.
+
+Each vector resolves to one outcome, recorded (with a reason) in
+`PBKDFSummary.Records` and logged if not `verified`:
+
+| Outcome | Meaning | Evidence? |
+| --- | --- | --- |
+| `verified` | Legal parameters; derived key equals the declared `dk`. | yes |
+| `rejected` | Parameters outside RFC 8018's domain (`iterationCount` or `dkLen` below 1, `dkLen` beyond the block limit), and the declared result is `invalid` or `acceptable`, so rejection is expected. The reason is the rejection evidence. | yes |
+| `mismatch` | Legal parameters; derived key differs from the declared `dk`. | no |
+| `unexpected-rejection` | Illegal parameters, but the test declares `valid`. | no |
+| `unexpected-acceptance` | Legal, derivable parameters, but the test declares `invalid`. | no |
+| `malformed` | A field is missing, undecodable, or the result is unknown. | no |
+| `unsupported` | Unknown algorithm, hash family, or test group type. | no |
+| `cost-exceeded` | Not executed because it would exceed a cost bound. | no |
+| `not-checked` | No verification attempted (file failed structural validation, or has no vectors). | no |
+
+Cost is bounded so an untrusted corpus cannot make a run derive indefinitely.
+Three limits apply to each file, checked before any work:
+
+* `--pbkdf-max-iterations` (default 33,554,432): largest single `iterationCount`.
+* `--pbkdf-max-dklen` (default 1 MiB): largest single `dkLen`.
+* `--pbkdf-max-work` (default 67,108,864 HMAC blocks): total work per file,
+  the sum of `iterationCount × ceil(dkLen / hashSize)`.
+
+The defaults cover the corpus, whose most expensive vector uses 16,777,216
+SHA-1 iterations. A record that would exceed a bound is reported as
+`cost-exceeded`, never as verified.
+
+The file-level tally printed by `lint --recheck-pbkdf` summarizes every record;
+the command exits non-zero if any record lacks its evidence (a failure,
+`unsupported`, `cost-exceeded`, or `not-checked`), not only on structural
+problems. Structural counts remain separate, so `lint` without
+`--recheck-pbkdf` still reports structural validity alone. Programmatically,
+call `vectorgen.VerifyPBKDF` for one file or read `LintResults.PBKDF` after
+`Lint` with `LintOptions.RecheckPBKDF` set.
+
 ## Workflow
 
 `vectorgen` operations are driven by an **envelope**: a small JSON document
@@ -347,6 +402,11 @@ err := vectorgen.Replace("testvectors_v1/mlkem_512_semi_expanded_decaps_test.jso
 - `vectorgen.LintBytes(data, schemasFS) error` — validate an in-memory
   buffer against a schema; returns the sentinel `ErrNoSchema` when the
   vector declares no schema.
+- `vectorgen.VerifyPBKDF(data, path, opts) PBKDFSummary` — re-derive the
+  PBKDF2 vectors in an in-memory buffer and check their declared results,
+  bounded by `opts`; `summary.OK()` requires every record to carry its
+  evidence. `vectorgen.IsPBKDFVector(data)` reports whether a buffer is in
+  scope.
 - `vectorgen.FormatBytes(in) ([]byte, error)` — canonical formatter for
   one-off bytes; `FormatFile` / `CheckFormatFile` operate on disk.
 - `vectorgen.Options{SchemasFS: os.DirFS("schemas")}` — override the

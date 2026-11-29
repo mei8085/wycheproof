@@ -37,6 +37,15 @@ type LintOptions struct {
 
 	// Log, if non-nil, receives a one-line message per vector processed.
 	Log func(format string, args ...any)
+
+	// RecheckPBKDF enables cryptographic re-derivation of PBKDF2 test vectors.
+	// Structural validation still runs first and is reported independently;
+	// a file that fails it is not re-derived.
+	RecheckPBKDF bool
+
+	// PBKDF bounds the cost of PBKDF2 re-derivation. Zero values select the
+	// DefaultPBKDF* constants.
+	PBKDF PBKDFOptions
 }
 
 // LintResults summarizes a Lint run.
@@ -45,6 +54,11 @@ type LintResults struct {
 	Valid    int
 	Invalid  int
 	NoSchema int
+
+	// PBKDF summarizes PBKDF2 re-derivation when RecheckPBKDF was enabled. It
+	// is left zero when re-derivation was not requested, so the structural
+	// verdict above can always be read on its own.
+	PBKDF PBKDFSummary
 }
 
 // ErrNoSchema is returned by LintBytes when a vector is structurally valid
@@ -75,7 +89,7 @@ func Lint(opts LintOptions) (LintResults, error) {
 
 	var results LintResults
 	for _, dir := range opts.VectorDirs {
-		if err := lintDir(compiler, dir, opts.Filter, opts.Log, &results); err != nil {
+		if err := lintDir(compiler, dir, opts, &results); err != nil {
 			return results, err
 		}
 	}
@@ -130,7 +144,7 @@ func lintBytesWith(compiler *jsonschema.Compiler, data []byte) error {
 	return nil
 }
 
-func lintDir(compiler *jsonschema.Compiler, dir string, filter *regexp.Regexp, logf func(string, ...any), results *LintResults) error {
+func lintDir(compiler *jsonschema.Compiler, dir string, opts LintOptions, results *LintResults) error {
 	return filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -138,7 +152,7 @@ func lintDir(compiler *jsonschema.Compiler, dir string, filter *regexp.Regexp, l
 		if d.IsDir() || !strings.HasSuffix(d.Name(), ".json") {
 			return nil
 		}
-		if filter != nil && !filter.MatchString(d.Name()) {
+		if opts.Filter != nil && !opts.Filter.MatchString(d.Name()) {
 			return nil
 		}
 
@@ -149,19 +163,46 @@ func lintDir(compiler *jsonschema.Compiler, dir string, filter *regexp.Regexp, l
 			return fmt.Errorf("read %s: %w", path, err)
 		}
 
-		switch err := lintBytesWith(compiler, data); {
-		case err == nil:
-			logf("✅ %q: valid", path)
+		structErr := lintBytesWith(compiler, data)
+		switch {
+		case structErr == nil:
+			opts.Log("✅ %q: valid", path)
 			results.Valid++
-		case errors.Is(err, ErrNoSchema):
-			logf("❌ %q: %s", path, err)
+		case errors.Is(structErr, ErrNoSchema):
+			opts.Log("❌ %q: %s", path, structErr)
 			results.NoSchema++
 		default:
-			logf("❌ %q: %s", path, err)
+			opts.Log("❌ %q: %s", path, structErr)
 			results.Invalid++
+		}
+
+		// PBKDF2 re-derivation is independent of the structural verdict. It
+		// only runs for PBKDF2 files, and only when structurally valid: an
+		// unvalidated document is not safe to interpret. Other files are left
+		// out of the summary entirely, so the aggregate is not diluted.
+		if opts.RecheckPBKDF && IsPBKDFVector(data) {
+			if structErr != nil {
+				results.PBKDF.addNotChecked(path, structErr)
+			} else {
+				sum := VerifyPBKDF(data, path, opts.PBKDF)
+				logPBKDF(opts.Log, path, sum)
+				results.PBKDF.merge(sum)
+			}
 		}
 		return nil
 	})
+}
+
+// logPBKDF emits one line per non-verified record plus a per-file tally.
+func logPBKDF(logf func(string, ...any), path string, sum PBKDFSummary) {
+	for _, rec := range sum.Records {
+		if rec.Outcome == PBKDFVerified {
+			continue
+		}
+		logf("  pbkdf2 ❌ %q: tcId %d (%s): %s", path, rec.TcID, rec.Outcome, rec.Detail)
+	}
+	logf("  pbkdf2 %q: %d verified, %d rejected, %d failed, %d unsupported, %d cost-exceeded, %d not-checked",
+		path, sum.Verified, sum.Rejected, sum.Failed, sum.Unsupported, sum.CostExceeded, sum.NotChecked)
 }
 
 func lintTestGroups(data []byte) error {

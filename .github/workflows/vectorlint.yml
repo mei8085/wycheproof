@@ -112,6 +112,9 @@ jobs:
       - name: Run vectorgen lint
         run: go run ./tools/vectorgen lint
 
+      - name: Recheck PBKDF2 derived keys
+        run: go run ./tools/vectorgen lint --recheck-pbkdf --vector-filter '^pbkdf2_'
+
       - name: Run twistcheck
         run: go run ./tools/twistcheck
 
