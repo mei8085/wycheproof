@@ -11,6 +11,8 @@
 *   [bugs.md](bugs.md) is a list of bugs.
 *   [vectorgen.md](vectorgen.md) describes the `vectorgen` tool for adding and
     updating test vectors.
+*   [auditdiff.md](auditdiff.md) describes the `auditdiff` tool for
+    read-only security change audits between two corpus versions.
 
 ## GitHub source-code
 
