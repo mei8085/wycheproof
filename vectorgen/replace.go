@@ -16,6 +16,13 @@ import (
 // the file is renumbered sequentially from 1 in file order; numberOfTests is
 // recomputed.
 //
+// Evidence-preserving schemas apply the same rules as Add: a replacement test
+// that merely repeats another source's equivalent record is dropped rather
+// than duplicated, and any contradiction on the same cryptographic input —
+// inside the replacement batch or against any other group — aborts the write
+// with an EvidenceConflictError. Groups belonging to other sources, and
+// their conclusions, are left untouched.
+//
 // Errors:
 //   - The filter matches zero or more than one group.
 //   - The envelope has top-level metadata fields set (Algorithm, Schema,
@@ -24,58 +31,125 @@ import (
 //
 // On schema-validation failure the candidate output is written to
 // vectorPath+".rej" and the original is left untouched.
-func Replace(vectorPath string, env AddEnvelope, filter SourceFilter, opts Options) error {
+func Replace(vectorPath string, env AddEnvelope, filter SourceFilter, opts Options) (MergeReport, error) {
+	var report MergeReport
 	if filter.Name == "" {
-		return errors.New("filter.Name is required")
+		return report, errors.New("filter.Name is required")
 	}
 	if len(env.Tests) == 0 {
-		return errors.New("envelope.tests is empty")
+		return report, errors.New("envelope.tests is empty")
 	}
 	if err := rejectSuppliedTcIds(env.Tests); err != nil {
-		return err
+		return report, err
 	}
 	if len(env.GroupTemplate) == 0 {
-		return errors.New("envelope.groupTemplate is required")
+		return report, errors.New("envelope.groupTemplate is required")
 	}
 	if env.Algorithm != "" || env.Schema != "" || len(env.Header) > 0 {
-		return errors.New("envelope must not set algorithm/schema/header for replace (those are for new files)")
+		return report, errors.New("envelope must not set algorithm/schema/header for replace (those are for new files)")
 	}
 	if env.IntoGroup != "" {
-		return errors.New("envelope.intoGroup is for add, not replace")
+		return report, errors.New("envelope.intoGroup is for add, not replace")
 	}
 
 	existing, err := os.ReadFile(vectorPath)
 	if err != nil {
-		return err
+		return report, err
 	}
 	root, err := parseObject(existing)
 	if err != nil {
-		return fmt.Errorf("parsing %s: %w", vectorPath, err)
+		return report, fmt.Errorf("parsing %s: %w", vectorPath, err)
 	}
 
-	root, err = replaceGroup(root, filter, env.GroupTemplate, env.Tests)
+	schemaName, err := readVectorSchema(existing)
 	if err != nil {
-		return err
+		return report, err
+	}
+	profile := evidenceProfileFor(schemaName)
+
+	// Build an evidence index from every group except the one being replaced:
+	// its old records are about to disappear and must not veto the new batch.
+	staleRoot, err := removeGroupForEvidence(root, filter)
+	if err != nil {
+		return report, err
+	}
+	report, err = filterIncomingEvidence(staleRoot, envelopeSourceLabel(env), env.Tests, profile)
+	if err != nil {
+		return report, err
+	}
+	if len(report.Added) == 0 {
+		return report, errors.New("replacement tests contain no new evidence after duplicate removal; refusing to replace the group with an empty one")
+	}
+
+	root, err = replaceGroup(root, filter, env.GroupTemplate, report.Added)
+	if err != nil {
+		return report, err
 	}
 
 	if len(env.Notes) > 0 {
 		root, err = mergeNotes(root, env.Notes)
 		if err != nil {
-			return err
+			return report, err
 		}
 	}
 
 	root, err = renumberAllTests(root)
 	if err != nil {
-		return err
+		return report, err
 	}
 
 	root, err = recomputeNumberOfTests(root)
 	if err != nil {
-		return err
+		return report, err
 	}
 
-	return finalizeAndWrite(vectorPath, root, opts)
+	// Backstop: confirm the fully merged file has no unresolved contradiction.
+	if err := checkEvidenceConflicts(root, profile); err != nil {
+		return report, err
+	}
+
+	if err := finalizeAndWrite(vectorPath, root, opts); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// removeGroupForEvidence returns a copy of root with the single group matching
+// filter omitted, so the replaced group's stale records do not participate in
+// incoming evidence checks. The filter's zero/multi-match validation is
+// deferred to replaceGroup; here a missing or ambiguous filter simply yields
+// the original root.
+func removeGroupForEvidence(root RawObject, filter SourceFilter) (RawObject, error) {
+	groups, err := getTestGroups(root)
+	if err != nil {
+		return nil, err
+	}
+	idx := -1
+	for i, g := range groups {
+		group, err := parseObject(g)
+		if err != nil {
+			return nil, fmt.Errorf("group %d: %w", i, err)
+		}
+		match, err := filter.Matches(group)
+		if err != nil {
+			return nil, fmt.Errorf("group %d: %w", i, err)
+		}
+		if match {
+			if idx >= 0 {
+				// Ambiguous: let replaceGroup produce the canonical error.
+				return root, nil
+			}
+			idx = i
+		}
+	}
+	if idx < 0 {
+		return root, nil
+	}
+	kept := append(append([]jsontext.Value(nil), groups[:idx]...), groups[idx+1:]...)
+	// Clone the member slice so the Set below cannot mutate root's backing
+	// array (RawObject.Set rewrites the existing member in place).
+	clone := append(RawObject(nil), root...)
+	return clone.Set("testGroups", mustMarshalArray(kept)), nil
 }
 
 // replaceGroup finds the single group matching filter and swaps it for a

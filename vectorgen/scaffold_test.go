@@ -74,7 +74,7 @@ func TestScaffoldAddRoundTrip(t *testing.T) {
 
 	tmp := t.TempDir()
 	target := filepath.Join(tmp, "example_test.json")
-	if err := vectorgen.Add(target, env, vectorgen.Options{}); err != nil {
+	if _, err := vectorgen.Add(target, env, vectorgen.Options{}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 

@@ -67,11 +67,21 @@ Flags:
 		}
 	}
 
-	if err := vectorgen.Add(*vectorPath, env, optionsFor(*schemasDir)); err != nil {
+	report, err := vectorgen.Add(*vectorPath, env, optionsFor(*schemasDir))
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "vectorgen add: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "vectorgen add: wrote %s\n", *vectorPath)
+	fmt.Fprintf(os.Stderr, "vectorgen add: wrote %s%s\n", *vectorPath, mergeReportSuffix(report))
 
 	return 0
+}
+
+// mergeReportSuffix renders the skipped-duplicate portion of a MergeReport for
+// the CLI's status line. Returns an empty string when nothing was skipped.
+func mergeReportSuffix(report vectorgen.MergeReport) string {
+	if len(report.Skipped) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(" (%d duplicate test(s) skipped as existing evidence)", len(report.Skipped))
 }

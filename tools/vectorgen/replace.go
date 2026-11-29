@@ -50,11 +50,12 @@ Flags:
 		return 1
 	}
 
-	if err := vectorgen.Replace(*vectorPath, env, vectorgen.ParseSourceFilter(*source), optionsFor(*schemasDir)); err != nil {
+	report, err := vectorgen.Replace(*vectorPath, env, vectorgen.ParseSourceFilter(*source), optionsFor(*schemasDir))
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "vectorgen replace: %v\n", err)
 		return 1
 	}
-	fmt.Fprintf(os.Stderr, "vectorgen replace: wrote %s\n", *vectorPath)
+	fmt.Fprintf(os.Stderr, "vectorgen replace: wrote %s%s\n", *vectorPath, mergeReportSuffix(report))
 
 	return 0
 }

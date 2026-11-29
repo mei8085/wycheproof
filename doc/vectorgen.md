@@ -215,6 +215,47 @@ result against the schema before writing. On failure, the candidate output
 is written to `<vectorfile>.rej` and the original is left untouched, so
 you can inspect what went wrong without losing the original file.
 
+## Evidence-preserving merges
+
+Some corpora combine vectors from several generation sources, where the same
+cryptographic input can show up more than once — a generator re-run, an
+incremental import, or an independent source that happens to cover the same
+case. `vectorgen` applies explicit evidence-preservation rules to these
+schemas (currently the HKDF schema, `hkdf_test_schema_v1.json`):
+
+* **Identity is the complete derivation semantics.** For HKDF the
+  cryptographic input is the tuple `(ikm, salt, info, size)`, which fully
+  determines the derivation. Two tests with an equal tuple describe the same
+  input regardless of comments or presentation.
+* **Equivalent records keep every source, not one.** When the same input
+  arrives again with identical claims (expected `okm`, `result`, and the
+  `flags` set, compared order-insensitively), the incoming record is a
+  duplicate. It is **skipped** rather than appended, so repeated imports add
+  no spurious evidence; the retained record and the importing source are both
+  reported in the operation's merge report. The CLI status line notes how many
+  duplicates were skipped.
+* **Contradictions stay visible and block the write.** When the same input
+  carries disagreeing claims, the operation fails with an
+  `EvidenceConflictError` naming the input tuple and every record involved —
+  source, `tcId`, and each side's claims — instead of letting one declaration
+  overwrite or shadow the other. The original file is left byte-identical and
+  no `.rej` sidecar is written. Resolve the disagreement in the sources, then
+  re-import.
+
+These rules apply uniformly to every entry point:
+
+| Operation | Equivalent duplicate | Contradiction |
+| --- | --- | --- |
+| `add` (new group, `--into-group`, or new file) | skipped, reported in `MergeReport.Skipped` | conflict error, nothing written |
+| `update` | untouched (existing claim already matches) | conflict error before writing |
+| `replace` | skipped against records from *other* groups; the replaced group's own stale records do not veto the regenerated batch | conflict error, original group preserved |
+
+Other sources' conclusions and notes are never modified by an import that
+targets a different source: an update to one source leaves every other group
+untouched, and numbering (`tcId`, `numberOfTests`) and schema validation work
+exactly as before. Schemas without an evidence profile keep the historical
+append-and-renumber behavior unchanged.
+
 ## Schema Best Practices
 
 All new test types should be accompanied by [JSON schema] files describing the
@@ -292,13 +333,15 @@ right after `comment`; most schemas list it last).
 ### Adding New Vectors
 
 ```go
-env := vectorgen.AddEnvelope{
-    Tests:     []jsontext.Value{ /* one or more test objects */ },
-    IntoGroup: "github/aws/aws-lc", // or "name@version"
-}
-err := vectorgen.Add("testvectors_v1/mlkem_512_semi_expanded_decaps_test.json",
+report, err := vectorgen.Add("testvectors_v1/mlkem_512_semi_expanded_decaps_test.json",
     env, vectorgen.Options{})
 ```
+
+`Add` (and `Replace`) return a `MergeReport` listing the tests actually
+`Added` and the equivalent duplicates `Skipped` with the source and `tcId` of
+the retained record. On an unresolved contradiction they return an
+`*EvidenceConflictError` whose `Conflicts` field traces every disagreeing
+record; see "Evidence-preserving merges" above.
 
 To append a new group instead, drop `IntoGroup` and set `env.GroupTemplate`
 (a `jsontext.Value` whose `tests` field is absent — the library fills it
@@ -336,7 +379,7 @@ env := vectorgen.AddEnvelope{
     Tests: []jsontext.Value{ /* new tests */ },
 }
 filter := vectorgen.ParseSourceFilter("github/lukaszobernig/reenc@1.0")
-err := vectorgen.Replace("testvectors_v1/mlkem_512_semi_expanded_decaps_test.json",
+_, err = vectorgen.Replace("testvectors_v1/mlkem_512_semi_expanded_decaps_test.json",
     env, filter, vectorgen.Options{})
 ```
 

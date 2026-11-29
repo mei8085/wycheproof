@@ -17,19 +17,28 @@ import (
 // behavior depends on env.IntoGroup: when set, tests are appended into the
 // matching existing group; otherwise a new group is appended.
 //
+// For schemas with evidence-preserving merge rules (currently the HKDF
+// schema), incoming tests are merged by complete derivation semantics rather
+// than blindly appended: an incoming test repeating an equivalent record is
+// skipped instead of manufacturing duplicate evidence, while a contradiction
+// on the same input is reported as a traceable conflict and aborts the write.
+// Records belonging to other sources are never modified.
+//
 // Appending a group whose fields and tests are identical (ignoring tcIds) to
 // an existing group is an error — that's the signature of a generator re-run.
 // Use IntoGroup to extend the existing group or Replace to regenerate it.
 //
 // The result is schema-validated before writing. On validation failure the
 // merged content is written to vectorPath+".rej" and the original is left
-// untouched.
-func Add(vectorPath string, env AddEnvelope, opts Options) error {
+// untouched. An evidence conflict returns an EvidenceConflictError and leaves
+// the original untouched without writing a .rej file.
+func Add(vectorPath string, env AddEnvelope, opts Options) (MergeReport, error) {
+	var report MergeReport
 	if len(env.Tests) == 0 {
-		return errors.New("envelope tests are empty")
+		return report, errors.New("envelope tests are empty")
 	}
 	if err := rejectSuppliedTcIds(env.Tests); err != nil {
-		return err
+		return report, err
 	}
 
 	existing, err := os.ReadFile(vectorPath)
@@ -37,39 +46,67 @@ func Add(vectorPath string, env AddEnvelope, opts Options) error {
 	case errors.Is(err, fs.ErrNotExist):
 		return addNewFile(vectorPath, env, opts)
 	case err != nil:
-		return err
+		return report, err
 	}
 
 	root, err := parseObject(existing)
 	if err != nil {
-		return fmt.Errorf("parsing %s: %w", vectorPath, err)
+		return report, fmt.Errorf("parsing %s: %w", vectorPath, err)
 	}
 
+	schemaName, err := readVectorSchema(existing)
+	if err != nil {
+		return report, err
+	}
+	profile := evidenceProfileFor(schemaName)
+	incomingSource := envelopeSourceLabel(env)
+	report, err = filterIncomingEvidence(root, incomingSource, env.Tests, profile)
+	if err != nil {
+		return report, err
+	}
+	tests := report.Added
+
 	if env.IntoGroup != "" {
-		root, err = appendIntoGroup(root, env.IntoGroup, env.Tests)
+		if len(tests) > 0 {
+			root, err = appendIntoGroup(root, env.IntoGroup, tests)
+			if err != nil {
+				return report, err
+			}
+		}
 	} else {
 		if len(env.GroupTemplate) == 0 {
-			return errors.New("envelope is missing groupTemplate (and intoGroup is not set)")
+			return report, errors.New("envelope is missing groupTemplate (and intoGroup is not set)")
 		}
-		root, err = appendNewGroup(root, env.GroupTemplate, env.Tests)
-	}
-	if err != nil {
-		return err
+		if len(tests) > 0 {
+			// When every incoming test repeats existing evidence the group is
+			// simply not created; envelope notes are still merged below.
+			root, err = appendNewGroup(root, env.GroupTemplate, tests)
+			if err != nil {
+				return report, err
+			}
+		}
 	}
 
 	if len(env.Notes) > 0 {
 		root, err = mergeNotes(root, env.Notes)
 		if err != nil {
-			return err
+			return report, err
 		}
 	}
 
 	root, err = recomputeNumberOfTests(root)
 	if err != nil {
-		return err
+		return report, err
 	}
 
-	return finalizeAndWrite(vectorPath, root, opts)
+	if err := checkEvidenceConflicts(root, profile); err != nil {
+		return report, err
+	}
+
+	if err := finalizeAndWrite(vectorPath, root, opts); err != nil {
+		return report, err
+	}
+	return report, nil
 }
 
 // AddEnvelope describes a single vectorgen add operation's input.
@@ -104,20 +141,33 @@ type AddEnvelope struct {
 // addNewFile is Add's helper for initializing a brand-new file. The target
 // does not exist; we synthesize a new file from env using schema-properties
 // field ordering at the top level.
-func addNewFile(vectorPath string, env AddEnvelope, opts Options) error {
+func addNewFile(vectorPath string, env AddEnvelope, opts Options) (MergeReport, error) {
+	var report MergeReport
 	if env.Algorithm == "" {
-		return errors.New("creating a new file requires envelope.algorithm")
+		return report, errors.New("creating a new file requires envelope.algorithm")
 	}
 	if env.Schema == "" {
-		return errors.New("creating a new file requires envelope.schema")
+		return report, errors.New("creating a new file requires envelope.schema")
 	}
 	if len(env.GroupTemplate) == 0 {
-		return errors.New("creating a new file requires envelope.groupTemplate")
+		return report, errors.New("creating a new file requires envelope.groupTemplate")
+	}
+
+	// A brand-new file has no prior evidence; the filter only enforces
+	// within-batch rules (duplicates and contradictions among the envelope's
+	// own tests) when the schema has an evidence profile.
+	report, err := filterIncomingEvidence(RawObject{}, envelopeSourceLabel(env), env.Tests, evidenceProfileFor(env.Schema))
+	if err != nil {
+		return report, err
+	}
+	tests := report.Added
+	if len(tests) == 0 {
+		return report, errors.New("envelope tests contain no new evidence after duplicate removal")
 	}
 
 	schemaOrder, err := topLevelProperties(opts.SchemasFS, env.Schema)
 	if err != nil {
-		return fmt.Errorf("reading schema %s: %w", env.Schema, err)
+		return report, fmt.Errorf("reading schema %s: %w", env.Schema, err)
 	}
 
 	values := map[string]jsontext.Value{
@@ -133,24 +183,41 @@ func addNewFile(vectorPath string, env AddEnvelope, opts Options) error {
 
 	root := assembleTopLevel(values, schemaOrder)
 
-	root, err = appendNewGroup(root, env.GroupTemplate, env.Tests)
+	root, err = appendNewGroup(root, env.GroupTemplate, tests)
 	if err != nil {
-		return err
+		return report, err
 	}
 
 	if len(env.Notes) > 0 {
 		root, err = mergeNotes(root, env.Notes)
 		if err != nil {
-			return err
+			return report, err
 		}
 	}
 
 	root, err = recomputeNumberOfTests(root)
 	if err != nil {
-		return err
+		return report, err
 	}
 
-	return finalizeAndWrite(vectorPath, root, opts)
+	if err := finalizeAndWrite(vectorPath, root, opts); err != nil {
+		return report, err
+	}
+	return report, nil
+}
+
+// envelopeSourceLabel extracts the source label ("name" or "name@version")
+// from an add envelope's group template, for conflict traces. Returns
+// "<envelope>" when the template carries no usable source.
+func envelopeSourceLabel(env AddEnvelope) string {
+	if len(env.GroupTemplate) == 0 {
+		return "<envelope>"
+	}
+	group, err := parseObject(env.GroupTemplate)
+	if err != nil {
+		return "<envelope>"
+	}
+	return groupSourceLabel(group)
 }
 
 // appendNewGroup appends a fresh group to root.testGroups.

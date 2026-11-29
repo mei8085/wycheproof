@@ -43,7 +43,7 @@ func TestAddRecreatesPR254Commit2(t *testing.T) {
 	}
 
 	opts := vectorgen.Options{SchemasFS: os.DirFS("testdata/add_pr254c2")}
-	if err := vectorgen.Add(target, env, opts); err != nil {
+	if _, err := vectorgen.Add(target, env, opts); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -79,7 +79,7 @@ func TestAddRecreatesPR255(t *testing.T) {
 		t.Fatalf("parsing envelope: %v", err)
 	}
 
-	if err := vectorgen.Add(target, env, vectorgen.Options{}); err != nil {
+	if _, err := vectorgen.Add(target, env, vectorgen.Options{}); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -124,7 +124,7 @@ func TestAddIntoGroup(t *testing.T) {
 	env.IntoGroup = "github/lukaszobernig/reenc"
 
 	opts := vectorgen.Options{SchemasFS: os.DirFS("testdata/add_intogroup")}
-	if err := vectorgen.Add(target, env, opts); err != nil {
+	if _, err := vectorgen.Add(target, env, opts); err != nil {
 		t.Fatalf("Add: %v", err)
 	}
 
@@ -162,7 +162,7 @@ func TestAddRejectsAmbiguousIntoGroup(t *testing.T) {
 		IntoGroup: "dup",
 		Tests:     []jsontext.Value{jsontext.Value(`{"comment": "x"}`)},
 	}
-	err := vectorgen.Add(target, env, vectorgen.Options{})
+	_, err := vectorgen.Add(target, env, vectorgen.Options{})
 	if err == nil {
 		t.Fatal("expected error for ambiguous --into-group, got nil")
 	}
@@ -178,7 +178,7 @@ func TestAddRejectsSuppliedTcId(t *testing.T) {
 		IntoGroup: "whatever",
 		Tests:     []jsontext.Value{jsontext.Value(`{"tcId": 5, "comment": "x"}`)},
 	}
-	err := vectorgen.Add(filepath.Join(t.TempDir(), "missing.json"), env, vectorgen.Options{})
+	_, err := vectorgen.Add(filepath.Join(t.TempDir(), "missing.json"), env, vectorgen.Options{})
 	if err == nil {
 		t.Fatal("expected tcId rejection, got nil")
 	}
@@ -257,7 +257,7 @@ func TestAddRejectsDuplicateGroup(t *testing.T) {
 	opts := vectorgen.Options{SchemasFS: os.DirFS("testdata/add_intogroup")}
 
 	env := vectorgen.AddEnvelope{GroupTemplate: jsontext.Value(templateVal), Tests: tests}
-	err = vectorgen.Add(target, env, opts)
+	_, err = vectorgen.Add(target, env, opts)
 	if err == nil {
 		t.Fatal("expected duplicate-group error, got nil")
 	}
@@ -276,7 +276,7 @@ func TestAddRejectsDuplicateGroup(t *testing.T) {
 		t.Fatal(err)
 	}
 	env.Tests[0] = jsontext.Value(changed)
-	if err := vectorgen.Add(target, env, opts); err != nil {
+	if _, err := vectorgen.Add(target, env, opts); err != nil {
 		t.Fatalf("Add with differing tests: %v", err)
 	}
 	got, err := os.ReadFile(target)

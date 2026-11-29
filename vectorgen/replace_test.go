@@ -43,7 +43,7 @@ func TestReplacePreservesGroupPosition(t *testing.T) {
 
 	opts := vectorgen.Options{SchemasFS: os.DirFS("testdata/add_intogroup")}
 	filter := vectorgen.ParseSourceFilter("github/lukaszobernig/reenc@1.0")
-	if err := vectorgen.Replace(target, env, filter, opts); err != nil {
+	if _, err := vectorgen.Replace(target, env, filter, opts); err != nil {
 		t.Fatalf("Replace: %v", err)
 	}
 
@@ -84,7 +84,7 @@ func TestReplaceRejectsAmbiguousSource(t *testing.T) {
 		Tests:         []jsontext.Value{jsontext.Value(`{"value": "x"}`)},
 	}
 	opts := vectorgen.Options{SchemasFS: os.DirFS("testdata/update_rewrite")}
-	err := vectorgen.Replace(target, env, vectorgen.SourceFilter{Name: "dup"}, opts)
+	_, err := vectorgen.Replace(target, env, vectorgen.SourceFilter{Name: "dup"}, opts)
 	if err == nil {
 		t.Fatal("expected error for ambiguous source")
 	}
@@ -113,7 +113,7 @@ func TestReplaceRejectsMetadataFields(t *testing.T) {
 		Tests:         []jsontext.Value{jsontext.Value(`{"comment": "x"}`)},
 	}
 	opts := vectorgen.Options{SchemasFS: os.DirFS(dir)}
-	err = vectorgen.Replace(target, env, vectorgen.SourceFilter{Name: "github/lukaszobernig/reenc"}, opts)
+	_, err = vectorgen.Replace(target, env, vectorgen.SourceFilter{Name: "github/lukaszobernig/reenc"}, opts)
 	if err == nil {
 		t.Fatal("expected error for metadata fields in Replace envelope")
 	}
@@ -129,7 +129,7 @@ func TestReplaceRejectsSuppliedTcId(t *testing.T) {
 		GroupTemplate: jsontext.Value(`{"type": "X"}`),
 		Tests:         []jsontext.Value{jsontext.Value(`{"tcId": 1, "comment": "x"}`)},
 	}
-	err := vectorgen.Replace(filepath.Join(t.TempDir(), "missing.json"), env,
+	_, err := vectorgen.Replace(filepath.Join(t.TempDir(), "missing.json"), env,
 		vectorgen.SourceFilter{Name: "any"}, vectorgen.Options{})
 	if err == nil {
 		t.Fatal("expected tcId rejection, got nil")

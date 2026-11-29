@@ -14,6 +14,13 @@ import (
 // Update applies env to the vector file at vectorPath, modifying matched
 // test objects in place.
 //
+// For evidence-preserving schemas, once the patches are applied the whole
+// file is re-checked for contradictory declarations on the same cryptographic
+// input. A patch that makes one source's record contradict another source's
+// record therefore fails with an EvidenceConflictError rather than writing a
+// corpus where a disagreement was resolved by overwriting one side. Records
+// outside the patched source remain untouched.
+//
 // The result is validated before writing. On failure the candidate is written
 // to vectorPath+".rej" and the original is untouched.
 func Update(vectorPath string, env UpdateEnvelope, opts Options) error {
@@ -51,6 +58,10 @@ func Update(vectorPath string, env UpdateEnvelope, opts Options) error {
 
 	root, err = applyPatches(root, env, propOrder)
 	if err != nil {
+		return err
+	}
+
+	if err := checkEvidenceConflicts(root, evidenceProfileFor(ref.Schema)); err != nil {
 		return err
 	}
 
